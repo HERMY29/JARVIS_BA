@@ -583,9 +583,18 @@ class JARVIS_Panel:
     bl_category = "JARVIS"
 
 
+class JARVIS_PT_main(JARVIS_Panel, bpy.types.Panel):
+    bl_label = "JARVIS"
+    bl_idname = "JARVIS_PT_main"
+
+    def draw(self, context):
+        pass
+
+
 class JARVIS_PT_names(JARVIS_Panel, bpy.types.Panel):
     bl_label = "Nombres"
     bl_idname = "JARVIS_PT_names"
+    bl_parent_id = "JARVIS_PT_main"
     bl_order = 0
 
     def draw_header(self, context):
@@ -614,6 +623,7 @@ class JARVIS_PT_names(JARVIS_Panel, bpy.types.Panel):
 class JARVIS_PT_edit(JARVIS_Panel, bpy.types.Panel):
     bl_label = "Edición"
     bl_idname = "JARVIS_PT_edit"
+    bl_parent_id = "JARVIS_PT_main"
     bl_order = 1
 
     def draw_header(self, context):
@@ -640,6 +650,7 @@ class JARVIS_PT_edit(JARVIS_Panel, bpy.types.Panel):
 class JARVIS_PT_organize(JARVIS_Panel, bpy.types.Panel):
     bl_label = "Organización"
     bl_idname = "JARVIS_PT_organize"
+    bl_parent_id = "JARVIS_PT_main"
     bl_order = 2
 
     def draw_header(self, context):
@@ -655,6 +666,7 @@ class JARVIS_PT_organize(JARVIS_Panel, bpy.types.Panel):
 class JARVIS_PT_export(JARVIS_Panel, bpy.types.Panel):
     bl_label = "Exportación"
     bl_idname = "JARVIS_PT_export"
+    bl_parent_id = "JARVIS_PT_main"
     bl_order = 3
 
     def draw_header(self, context):
@@ -685,6 +697,7 @@ classes = (
     JARVIS_OT_align_in_row,
     JARVIS_OT_acomodar_unreal,
     JARVIS_OT_export_individual_fbx,
+    JARVIS_PT_main,
     JARVIS_PT_names,
     JARVIS_PT_edit,
     JARVIS_PT_organize,
