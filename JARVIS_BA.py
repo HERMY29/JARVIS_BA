@@ -8,6 +8,7 @@ bl_info = {
     "category": "3D View",
 }
 
+import ast
 import os
 import re
 
@@ -34,6 +35,19 @@ def get_outliner_selection(context):
     return list(set(items))
 
 
+KNOWN_PREFIXES = ("BLK_", "HP_", "LP_", "UV_", "UN_")
+CUSTOM_KEY = "jarvis_prefix"  # recuerda el prefijo personalizado de cada elemento
+
+
+def split_prefix(item, name):
+    """Separa el prefijo (personalizado o fijo) del resto del nombre."""
+    custom = item.get(CUSTOM_KEY, "")
+    for prefix in (custom,) + KNOWN_PREFIXES:
+        if prefix and name.startswith(prefix):
+            return prefix, name[len(prefix):]
+    return "", name
+
+
 # ------------------------------------------------------------------------
 # OPERADORES: NOMBRES
 # ------------------------------------------------------------------------
@@ -46,7 +60,6 @@ class JARVIS_OT_manage_prefixes(bpy.types.Operator):
     prefix: bpy.props.StringProperty()
 
     def execute(self, context):
-        known_prefixes = ["BLK_", "HP_", "LP_", "UV_", "UN_"]
         elementos = list(context.selected_objects)
         
         outliner_items = get_outliner_selection(context)
@@ -58,26 +71,19 @@ class JARVIS_OT_manage_prefixes(bpy.types.Operator):
             self.report({'WARNING'}, "No hay objetos o colecciones seleccionadas")
             return {'CANCELLED'}
 
+        new_prefix = "" if self.prefix == "REMOVE" else self.prefix.strip()
+
         for item in elementos:
-            new_name = item.name
-            has_ref = ""
-            
-            # Quitar prefijos conocidos
-            for kp in known_prefixes:
-                if new_name.startswith(kp):
-                    new_name = new_name[len(kp):]
-                    break
-                    
-            # Proteger el prefijo REF_ si existe
-            if new_name.startswith("REF_"):
-                has_ref = "REF_"
-                new_name = new_name[4:]
-            
-            # Aplicar nuevo prefijo manteniendo REF_ intacto
-            if self.prefix != "REMOVE":
-                item.name = self.prefix + has_ref + new_name
-            else:
-                item.name = has_ref + new_name
+            _, base = split_prefix(item, item.name)
+            # Evita duplicar un prefijo que ya se haya escrito a mano
+            if new_prefix and base.startswith(new_prefix):
+                base = base[len(new_prefix):]
+            item.name = new_prefix + base
+
+            if new_prefix and new_prefix not in KNOWN_PREFIXES:
+                item[CUSTOM_KEY] = new_prefix
+            elif CUSTOM_KEY in item:
+                del item[CUSTOM_KEY]
 
         self.report({'INFO'}, f"Prefijos actualizados en {len(elementos)} elementos")
         return {'FINISHED'}
@@ -90,7 +96,6 @@ class JARVIS_OT_format_text(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        known_prefixes = ["BLK_", "HP_", "LP_", "UV_", "UN_"]
         elementos = list(context.selected_objects)
         
         outliner_items = get_outliner_selection(context)
@@ -103,25 +108,13 @@ class JARVIS_OT_format_text(bpy.types.Operator):
             return {'CANCELLED'}
 
         for item in elementos:
-            clean_name = item.name
-            has_prefix = ""
-            has_ref = ""
-            clean_name = re.sub(r'(?:\.\d+)+$', '', clean_name)
-            
-            for kp in known_prefixes:
-                if clean_name.startswith(kp):
-                    has_prefix = kp
-                    clean_name = clean_name[len(kp):]
-                    break
-                    
-            if clean_name.startswith("REF_"):
-                has_ref = "REF_"
-                clean_name = clean_name[4:]
-            
+            clean_name = re.sub(r'(?:\.\d+)+$', '', item.name)
+            prefix, clean_name = split_prefix(item, clean_name)
+
             palabras = clean_name.split(" ")
             clean_name = "".join([w[0].upper() + w[1:] for w in palabras if w])
             
-            item.name = has_prefix + has_ref + clean_name
+            item.name = prefix + clean_name
 
         self.report({'INFO'}, f"Formato aplicado a {len(elementos)} elementos")
         return {'FINISHED'}
@@ -363,6 +356,71 @@ class JARVIS_OT_overwrite_transform_orientation(bpy.types.Operator):
 
 
 # ------------------------------------------------------------------------
+# OPERADORES: LIMPIEZA DE MALLA
+# ------------------------------------------------------------------------
+class JARVIS_OT_clear_custom_normals(bpy.types.Operator):
+    bl_idname = "jarvis.clear_custom_normals"
+    bl_label = "Borrar Custom Normals"
+    bl_description = "Ejecuta Clear Custom Split Normals Data en cada objeto seleccionado"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        meshes = [o for o in context.selected_objects if o.type == 'MESH']
+        if not meshes:
+            self.report({'WARNING'}, "Selecciona al menos una malla")
+            return {'CANCELLED'}
+
+        original = context.view_layer.objects.active
+        previous_mode = original.mode if original else 'OBJECT'
+        if previous_mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+
+        cleared = 0
+        for obj in meshes:
+            if not obj.data.has_custom_normals:
+                continue
+            context.view_layer.objects.active = obj
+            if 'FINISHED' in bpy.ops.mesh.customdata_custom_splitnormals_clear():
+                cleared += 1
+
+        context.view_layer.objects.active = original
+        if previous_mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode=previous_mode)
+
+        self.report({'INFO'}, f"Custom normals borradas en {cleared} de {len(meshes)} objeto(s)")
+        return {'FINISHED'}
+
+
+class JARVIS_OT_select_ngons(bpy.types.Operator):
+    bl_idname = "jarvis.select_ngons"
+    bl_label = "Detectar Ngons"
+    bl_description = "Entra en Edit Mode y selecciona las caras de más de 4 lados"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        meshes = [o for o in context.selected_objects if o.type == 'MESH']
+        if not meshes:
+            self.report({'WARNING'}, "Selecciona al menos una malla")
+            return {'CANCELLED'}
+
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        context.view_layer.objects.active = meshes[0]
+        bpy.ops.object.mode_set(mode='EDIT')
+        bpy.ops.mesh.select_mode(type='FACE')
+        bpy.ops.mesh.select_all(action='DESELECT')
+        bpy.ops.mesh.select_face_by_sides(number=4, type='GREATER', extend=True)
+
+        total = 0
+        for obj in context.objects_in_mode_unique_data:
+            obj.update_from_editmode()
+            total += obj.data.total_face_sel
+
+        self.report({'INFO'}, f"Ngons encontrados: {total}")
+        return {'FINISHED'}
+
+
+# ------------------------------------------------------------------------
 # OPERADORES: ORGANIZACIÓN
 # ------------------------------------------------------------------------
 class JARVIS_OT_collections_from_objects(bpy.types.Operator):
@@ -493,7 +551,7 @@ class JARVIS_OT_align_in_row(bpy.types.Operator):
 class JARVIS_OT_acomodar_unreal(bpy.types.Operator):
     bl_idname = "jarvis.acomodar_unreal"
     bl_label = "Acomodar a origen"
-    bl_description = "Origen a geometría, X/Y a 0 y Aplica Transformaciones"
+    bl_description = "Mueve los objetos a 0 en X e Y, sin tocar Z, origen, rotación ni escala"
     bl_options = {'REGISTER', 'UNDO'}
 
     num_objetos: bpy.props.IntProperty(default=0)
@@ -510,66 +568,175 @@ class JARVIS_OT_acomodar_unreal(bpy.types.Operator):
         layout.label(text=f"¿Estás seguro de procesar los siguientes {self.num_objetos} objetos?", icon='QUESTION')
 
     def execute(self, context):
-        objetos = context.selected_objects
-        if context.active_object and context.active_object.mode != 'OBJECT':
-            bpy.ops.object.mode_set(mode='OBJECT')
+        def depth(obj):
+            return 0 if obj.parent is None else 1 + depth(obj.parent)
 
-        bpy.ops.object.origin_set(type='ORIGIN_GEOMETRY', center='MEDIAN')
-        for obj in objetos:
-            obj.location[0] = 0.0
-            obj.location[1] = 0.0
-        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        # Primero los padres, para que no vuelvan a desplazar a sus hijos
+        for obj in sorted(context.selected_objects, key=depth):
+            context.view_layer.update()
+            matrix = obj.matrix_world.copy()
+            matrix.translation.x = 0.0
+            matrix.translation.y = 0.0
+            obj.matrix_world = matrix
+
         return {'FINISHED'}
 
 
-class JARVIS_OT_export_individual_fbx(bpy.types.Operator):
-    bl_idname = "jarvis.export_individual_fbx"
-    bl_label = "Exportar FBX Individuales"
-    bl_description = "Exporta cada objeto seleccionado como un archivo FBX separado"
-    bl_options = {'REGISTER', 'UNDO'}
+_PRESET_DIR = "operator/export_scene.fbx/"
+_PRESET_CACHE = []  # Blender exige conservar las cadenas de un Enum dinámico
+_AXES = [(a, a, "") for a in ('X', 'Y', 'Z', '-X', '-Y', '-Z')]
+_SHOWN = (
+    "global_scale", "apply_scale_options", "axis_forward", "axis_up", "apply_unit_scale",
+    "use_space_transform", "bake_space_transform", "mesh_smooth_type", "use_mesh_modifiers",
+    "use_subsurf", "use_mesh_edges", "use_triangles", "use_tspace", "use_custom_props",
+    "bake_anim", "path_mode", "embed_textures",
+)
 
-    directory: bpy.props.StringProperty(
-        name="Directorio",
-        description="Selecciona la carpeta donde guardar los archivos",
-        subtype='DIR_PATH',
-    )
+
+def _preset_items(self, context):
+    """Lista los presets FBX que el usuario tiene guardados."""
+    _PRESET_CACHE.clear()
+    _PRESET_CACHE.append(("NONE", "Sin preset", "Ajustes por defecto de Blender"))
+    seen = set()
+    for folder in bpy.utils.preset_paths(_PRESET_DIR):
+        for filename in sorted(os.listdir(folder)):
+            name, ext = os.path.splitext(filename)
+            if ext == ".py" and name not in seen:
+                seen.add(name)
+                _PRESET_CACHE.append((os.path.join(folder, filename), name.replace("_", " "), ""))
+    return _PRESET_CACHE
+
+
+def _read_preset(path):
+    """Lee las líneas 'op.ajuste = valor' de un preset sin ejecutar el archivo."""
+    values = {}
+    if path == "NONE" or not os.path.isfile(path):
+        return values
+    with open(path, encoding="utf-8") as file:
+        for line in file:
+            match = re.match(r"op\.(\w+)\s*=\s*(.+)", line.strip())
+            if match:
+                try:
+                    values[match.group(1)] = ast.literal_eval(match.group(2))
+                except (ValueError, SyntaxError):
+                    pass
+    return values
+
+
+def _load_preset(self, context):
+    """Muestra en el panel los valores del preset elegido."""
+    values = _read_preset(self.preset)
+    for name in _SHOWN:
+        self.property_unset(name)
+        if name in values:
+            try:
+                setattr(self, name, values[name])
+            except (TypeError, ValueError):
+                pass
+
+
+class JARVIS_OT_batch_export(bpy.types.Operator):
+    bl_idname = "jarvis.batch_export"
+    bl_label = "Batch Export"
+    bl_description = "Exporta cada malla seleccionada en su propio FBX, con los ajustes o preset que elijas"
+    bl_options = {'REGISTER'}
+
+    directory: bpy.props.StringProperty(subtype='DIR_PATH')
+    filter_folder: bpy.props.BoolProperty(default=True, options={'HIDDEN'})
+
+    preset: bpy.props.EnumProperty(name="Preset", items=_preset_items, update=_load_preset)
+
+    # Los valores iniciales son los mismos que trae el exportador FBX de Blender
+    global_scale: bpy.props.FloatProperty(name="Escala", default=1.0, min=0.001, max=1000.0)
+    apply_scale_options: bpy.props.EnumProperty(name="Apply Scalings", items=[
+        ('FBX_SCALE_NONE', "All Local", ""), ('FBX_SCALE_UNITS', "FBX Units Scale", ""),
+        ('FBX_SCALE_CUSTOM', "FBX Custom Scale", ""), ('FBX_SCALE_ALL', "FBX All", "")])
+    axis_forward: bpy.props.EnumProperty(name="Forward", items=_AXES, default='-Z')
+    axis_up: bpy.props.EnumProperty(name="Up", items=_AXES, default='Y')
+    apply_unit_scale: bpy.props.BoolProperty(name="Apply Unit", default=True)
+    use_space_transform: bpy.props.BoolProperty(name="Use Space Transform", default=True)
+    bake_space_transform: bpy.props.BoolProperty(name="Apply Transform", default=False)
+    mesh_smooth_type: bpy.props.EnumProperty(name="Smoothing", items=[
+        ('OFF', "Normals Only", ""), ('FACE', "Face", ""), ('EDGE', "Edge", "")])
+    use_mesh_modifiers: bpy.props.BoolProperty(name="Apply Modifiers", default=True)
+    use_subsurf: bpy.props.BoolProperty(name="Export Subdivision Surface", default=False)
+    use_mesh_edges: bpy.props.BoolProperty(name="Loose Edges", default=False)
+    use_triangles: bpy.props.BoolProperty(name="Triangulate Faces", default=False)
+    use_tspace: bpy.props.BoolProperty(name="Tangent Space", default=False)
+    use_custom_props: bpy.props.BoolProperty(name="Custom Properties", default=False)
+    bake_anim: bpy.props.BoolProperty(name="Bake Animation", default=True)
+    path_mode: bpy.props.EnumProperty(name="Path Mode", items=[
+        ('AUTO', "Auto", ""), ('ABSOLUTE', "Absolute", ""), ('RELATIVE', "Relative", ""),
+        ('MATCH', "Match", ""), ('STRIP', "Strip Path", ""), ('COPY', "Copy", "")])
+    embed_textures: bpy.props.BoolProperty(name="Embed Textures", default=False)
 
     def invoke(self, context, event):
-        if not context.selected_objects:
-            self.report({'WARNING'}, "No hay objetos seleccionados")
+        if not any(o.type == 'MESH' for o in context.selected_objects):
+            self.report({'WARNING'}, "Selecciona al menos una malla")
             return {'CANCELLED'}
         context.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
 
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        layout.prop(self, "preset")
+
+        groups = (
+            ("Include", ("use_custom_props",)),
+            ("Transform", ("global_scale", "apply_scale_options", "axis_forward", "axis_up",
+                           "apply_unit_scale", "use_space_transform", "bake_space_transform")),
+            ("Geometry", ("mesh_smooth_type", "use_subsurf", "use_mesh_modifiers",
+                          "use_mesh_edges", "use_triangles", "use_tspace")),
+            ("Animación y texturas", ("bake_anim", "path_mode", "embed_textures")),
+        )
+        for title, names in groups:
+            box = layout.box()
+            box.label(text=title)
+            for name in names:
+                box.prop(self, name)
+
     def execute(self, context):
-        objetos_seleccionados = context.selected_objects
-        obj_activo_original = context.view_layer.objects.active
+        meshes = [o for o in context.selected_objects if o.type == 'MESH']
+        if not meshes or not self.directory:
+            self.report({'WARNING'}, "Falta seleccionar mallas o carpeta")
+            return {'CANCELLED'}
 
-        if context.active_object and context.active_object.mode != 'OBJECT':
+        # Primero el preset completo, después lo que se ve (y se pudo editar) en el panel
+        options = _read_preset(self.preset)
+        for name in _SHOWN:
+            options[name] = getattr(self, name)
+
+        # Siempre: un archivo por objeto y solo ese objeto
+        options.update(use_selection=True, use_visible=False, use_active_collection=False,
+                       object_types={'MESH'}, batch_mode='OFF')
+        valid = bpy.ops.export_scene.fbx.get_rna_type().properties.keys()
+        options = {k: v for k, v in options.items() if k in valid and k != "filepath"}
+
+        original = context.view_layer.objects.active
+        previous_mode = original.mode if original else 'OBJECT'
+        if previous_mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
-        bpy.ops.object.select_all(action='DESELECT')
 
-        archivos_exportados = 0
-        for obj in objetos_seleccionados:
-            obj.select_set(True)
-            context.view_layer.objects.active = obj
+        everything = list(context.selected_objects)
+        try:
+            for obj in everything:
+                obj.select_set(False)
+            for obj in meshes:
+                obj.select_set(True)
+                context.view_layer.objects.active = obj
+                path = os.path.join(self.directory, bpy.path.clean_name(obj.name) + ".fbx")
+                bpy.ops.export_scene.fbx(filepath=path, **options)
+                obj.select_set(False)
+        finally:
+            for obj in everything:
+                obj.select_set(True)
+            context.view_layer.objects.active = original
+            if previous_mode != 'OBJECT':
+                bpy.ops.object.mode_set(mode=previous_mode)
 
-            nombre_archivo = bpy.path.clean_name(obj.name) + ".fbx"
-            ruta_completa = os.path.join(self.directory, nombre_archivo)
-
-            bpy.ops.export_scene.fbx(
-                filepath=ruta_completa,
-                use_selection=True,
-                object_types={'MESH'},
-                path_mode='COPY',
-                embed_textures=True
-            )
-            obj.select_set(False)
-            archivos_exportados += 1
-
-        for obj in objetos_seleccionados:
-            obj.select_set(True)
-        context.view_layer.objects.active = obj_activo_original
+        self.report({'INFO'}, f"{len(meshes)} archivo(s) FBX exportados")
         return {'FINISHED'}
 
 
@@ -614,6 +781,14 @@ class JARVIS_PT_names(JARVIS_Panel, bpy.types.Panel):
         row.operator("jarvis.manage_prefixes", text="Borrar", icon='X').prefix = "REMOVE"
 
         col = layout.column(align=True)
+        col.label(text="Prefijo personalizado")
+        row = col.row(align=True)
+        row.prop(context.scene, "jarvis_prefix", text="")
+        sub = row.row(align=True)
+        sub.enabled = bool(context.scene.jarvis_prefix.strip())
+        sub.operator("jarvis.manage_prefixes", text="Aplicar", icon='CHECKMARK').prefix = context.scene.jarvis_prefix
+
+        col = layout.column(align=True)
         col.label(text="Limpieza")
         col.operator("jarvis.format_text", icon='OUTLINER_DATA_FONT')
         col.operator("jarvis.strip_suffixes", icon='BACK')
@@ -645,6 +820,11 @@ class JARVIS_PT_edit(JARVIS_Panel, bpy.types.Panel):
         col.label(text="Selección y orientación")
         col.operator("jarvis.select_by_z_height", text="Seleccionar altura", icon='FACESEL')
         col.operator("jarvis.overwrite_transform_orientation", icon='ORIENTATION_LOCAL')
+
+        col = layout.column(align=True)
+        col.label(text="Malla")
+        col.operator("jarvis.select_ngons", icon='MESH_DATA')
+        col.operator("jarvis.clear_custom_normals", icon='NORMALS_FACE')
 
 
 class JARVIS_PT_organize(JARVIS_Panel, bpy.types.Panel):
@@ -678,7 +858,7 @@ class JARVIS_PT_export(JARVIS_Panel, bpy.types.Panel):
         col.separator()
         row = col.row()
         row.scale_y = 1.5
-        row.operator("jarvis.export_individual_fbx", icon='EXPORT')
+        row.operator("jarvis.batch_export", icon='EXPORT')
 
 
 # ------------------------------------------------------------------------
@@ -696,7 +876,9 @@ classes = (
     JARVIS_OT_collections_from_objects,
     JARVIS_OT_align_in_row,
     JARVIS_OT_acomodar_unreal,
-    JARVIS_OT_export_individual_fbx,
+    JARVIS_OT_batch_export,
+    JARVIS_OT_clear_custom_normals,
+    JARVIS_OT_select_ngons,
     JARVIS_PT_main,
     JARVIS_PT_names,
     JARVIS_PT_edit,
@@ -708,9 +890,12 @@ classes = (
 def register():
     for cls in classes:
         bpy.utils.register_class(cls)
+    bpy.types.Scene.jarvis_prefix = bpy.props.StringProperty(
+        name="Prefijo", description="Prefijo personalizado, por ejemplo SM_")
 
 
 def unregister():
+    del bpy.types.Scene.jarvis_prefix
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
 
